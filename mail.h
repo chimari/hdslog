@@ -11,7 +11,7 @@
 //// for sftp etc.
 
 #define SHARE_DIR "/home/hds01/share/data"
-#define MASK_FILE "%s%sMask_%dx%d%s"
+#define MASK_FILE "%s%sMask_%ldx%ld%s"
 
 #define SOSS_HOSTNAME "soss_host_name"
 #define HDS01_UNAME "uname"

@@ -156,16 +156,16 @@ static gchar *msmtprc_str[]={
 
 
 // Setup
-enum{ StdUb, StdUa, StdBa, StdBc, StdYa, StdI2b, StdYd, StdYb, StdYc, StdI2a, StdRa, StdRb, StdNIRc, StdNIRb, StdNIRa, StdHa} StdSetup;
+enum{ StdUb, StdUa, StdBa, StdBc, StdYa, StdI2b, StdYd, StdYb, StdYc, StdI2a, StdRa, StdRb, StdNIRc, StdNIRb, StdNIRa, StdHa};
 
 // FileHead
-enum{ FILE_HDSA, FILE_hds} FileHead;
+enum{ FILE_HDSA, FILE_hds};
 
 // Color
-enum{ COLOR_R, COLOR_B} ChipColor;
+enum{ COLOR_R, COLOR_B};
 
 // Scroll
-enum{SCR_AUTO, SCR_SMART, SCR_NONE, NUM_SCR}  ScrMode;
+enum{SCR_AUTO, SCR_SMART, SCR_NONE, NUM_SCR};
 static gchar *scr_name[]={
   "Auto Scroll",
   "Smart Scroll",
@@ -596,9 +596,9 @@ struct _typHLOG{
 };
 
 
-pid_t http_pid;
-gboolean flag_make_frame_tree;
-gboolean Flag_tree_editing;
+extern pid_t http_pid;
+extern gboolean flag_make_frame_tree;
+extern gboolean Flag_tree_editing;
 
 
 gchar* to_utf8();
@@ -619,6 +619,10 @@ void WriteLog();
 void popup_dl_camz_list();
 gchar* get_setname_short();
 gchar* get_setname_long();
+
+gboolean my_main_iteration(gboolean may_block);
+gint get_xdowin(typHLOG *hl, gchar *win_name);
+int scp_write_remote(typHLOG *hl, gchar *result_file);
 
 int scp_write_cal();
 void hdslog_OpenFile();

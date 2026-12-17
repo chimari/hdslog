@@ -8,6 +8,10 @@
 
 // #define DEBUG
 
+pid_t http_pid = 0;
+gboolean flag_make_frame_tree = FALSE;
+gboolean Flag_tree_editing = FALSE;
+
 gboolean flag_make_top=FALSE;
 gboolean flagChildDialog=FALSE;
 GtkWidget *frame_table;
@@ -20,7 +24,8 @@ void ChildTerm();
 static void cc_get_note ();
 
 static void refresh_table ();
-gboolean create_lock ();
+gboolean create_lock (typHLOG *hl);
+static gboolean start_scan_command(gpointer gdata);
 static void remove_lock ();
 static void wait_lock ();
 static void load_note ();
@@ -413,7 +418,7 @@ static void refresh_table (GtkWidget *widget, gpointer gdata)
 gboolean create_lock (typHLOG *hl){
   gchar lockfile[256];
 
-  if(!hl->upd_flag) return;
+  if(!hl->upd_flag) return FALSE;
 
   sprintf(lockfile,"%s%shdslog-%04d%02d%02d-%s.lock",
 	  g_get_tmp_dir(),G_DIR_SEPARATOR_S, 
@@ -621,7 +626,7 @@ gchar* get_setname_long(typHLOG *hl, gint i_sel){
 
   setup=get_setname_short(hl, i_sel);
 
-  ret=g_strdup_printf("%s%dx%d%s_%04d%02d%02d",
+  ret=g_strdup_printf("%s%ldx%ld%s_%04d%02d%02d",
 		      setup, 
 		      hl->frame[i_sel].bin1,hl->frame[i_sel].bin2,
 		      (hl->iraf_col==COLOR_R) ? "R" : "B",
@@ -943,7 +948,7 @@ void update_frame_tree(typHLOG *hl){
       hl->next_note=NULL;
     }
 
-    tmp=g_strdup_printf("%d - %2d (?)",
+    tmp=g_strdup_printf("%ld - %2ld (?)",
 			hl->frame[hl->num-1].idnum+2,
 			hl->frame[hl->num-1].idnum+3-
 			((int)((hl->frame[hl->num-1].idnum+3)/100))*100);
@@ -1025,10 +1030,19 @@ int printfits(typHLOG *hl, char *inf){
 
 
   fits_open_file(&fptr, inf, READONLY, &status);
+  if(status){
+    fits_report_error(stderr, status);
+    return 0;
+  }
   fits_read_key_lng(fptr, "DET-ID", &det_id, 0, &status);
   fits_read_key_str(fptr, "FRAMEID", frame_id, 0, &status);
 
-  if(!strncmp(frame_id,"HDSA9999",8)) return;
+  if(status || !strncmp(frame_id,"HDSA9999",8)){
+    int close_status = 0;
+    if(status) fits_report_error(stderr, status);
+    fits_close_file(fptr, &close_status);
+    return 0;
+  }
 
   if((det_id==1)&&(strcmp(last_frame_id,frame_id)!=0)){  //Red
     idnum_tmp=atol(frame_id+5);
@@ -1055,7 +1069,7 @@ int printfits(typHLOG *hl, char *inf){
       printf("%s",hl->frame[hl->num].id);
 #endif
       if(hl->file_head==FILE_HDSA){
-	tmp=g_strdup_printf("%s/result/H%d.fits",
+	tmp=g_strdup_printf("%s/result/H%ld.fits",
 			    hl->wdir, hl->frame[hl->num].idnum);
 	if(access(tmp, F_OK)==0){
 	  hl->frame[hl->num].qlr=TRUE;
@@ -1065,7 +1079,7 @@ int printfits(typHLOG *hl, char *inf){
 	}
 	g_free(tmp);
 
-	tmp=g_strdup_printf("%s/result/H%d.fits",
+	tmp=g_strdup_printf("%s/result/H%ld.fits",
 			    hl->wdir, hl->frame[hl->num].idnum+1);
 	if(access(tmp, F_OK)==0){
 	  hl->frame[hl->num].qlb=TRUE;
@@ -1240,7 +1254,7 @@ void WriteLog(typHLOG *hl, FILE *fp){
   
   for(i=0;i<hl->num;i++){
     
-    fprintf(fp,"%4d. %-15s %-20s %5s %4ds %4.2lf %6s/%6s %4.2lf/%5.2lf %12s %1dx%1d",
+    fprintf(fp,"%4d. %-15s %-20s %5s %4ds %4.2lf %6s/%6s %4.2lf/%5.2lf %12s %1ldx%1ld",
 	    i+1,
 	    hl->frame[i].id,
 	    hl->frame[i].name,
@@ -1342,13 +1356,15 @@ void ReadLog(typHLOG *hl,  FILE *fp){
 void SendMail(GtkWidget *w, gpointer gdata){
   typHLOG *hl;
   FILE *fp;
-  gchar filename[256];
-  gchar sub[256];
-  gchar command_line[512];
+  gchar *filename;
+  gchar *sub;
+  gchar *command_line;
+  gchar *quoted_filename;
+  gchar *quoted_subject;
 
   hl=(typHLOG *)gdata;
 
-  sprintf(filename,  "%s%s%s%shdslog-%04d%02d%02d.txt",
+  filename=g_strdup_printf("%s%s%s%shdslog-%04d%02d%02d.txt",
 	  g_get_home_dir(), G_DIR_SEPARATOR_S,
 	  HDSLOG_DIR, G_DIR_SEPARATOR_S,
 	  hl->fr_year,hl->fr_month,hl->fr_day);
@@ -1358,16 +1374,23 @@ void SendMail(GtkWidget *w, gpointer gdata){
     exit(1);
   }
 
-  sprintf(sub,"HDS Observation LOG  %04d-%02d-%02d (HST)",
+  sub=g_strdup_printf("HDS Observation LOG  %04d-%02d-%02d (HST)",
 	  hl->fr_year,hl->fr_month,hl->fr_day);
 
   WriteLog(hl, fp);
 
   fclose(fp);
 
-  sprintf(command_line,"cat %s | %s -s \"%s\" %s",
-	  filename, MAIL_COMMAND, sub, hl->mail);
+  quoted_filename=g_shell_quote(filename);
+  quoted_subject=g_shell_quote(sub);
+  command_line=g_strdup_printf("cat %s | %s -s %s %s",
+			       quoted_filename, MAIL_COMMAND, quoted_subject, hl->mail);
   ext_play(command_line);
+  g_free(command_line);
+  g_free(quoted_subject);
+  g_free(quoted_filename);
+  g_free(sub);
+  g_free(filename);
 
   parse_address(hl);
 
@@ -2115,7 +2138,7 @@ gpointer thread_scan_command(gpointer gdata){
   return(NULL);
 }
 
-gboolean start_scan_command(gpointer gdata){
+static gboolean start_scan_command(gpointer gdata){
   typHLOG *hl=(typHLOG *)gdata;
 
   if(hl->scloop) return(FALSE);
@@ -2295,11 +2318,13 @@ gint printdir(typHLOG *hl){
   }
 #endif
   
-  chdir(hl->data_dir);
-  
-  
   while((entry=readdir(dp))!=NULL){
-    stat(entry->d_name,&statbuf);
+    gchar *filename=g_build_filename(hl->data_dir, entry->d_name, NULL);
+    if(stat(filename,&statbuf)!=0){
+      fprintf(stderr, "cannot stat %s: %s\n", filename, strerror(errno));
+      g_free(filename);
+      continue;
+    }
       
     if(hl->file_head==FILE_HDSA){
       if(!strncmp(entry->d_name,"HDSA",4)){
@@ -2311,11 +2336,11 @@ gint printdir(typHLOG *hl){
 	    printf("1: %s %s",entry->d_name,
 		   asctime(localtime(&hl->fr_time)));
 #endif
-	    newflag+=printfits(hl,entry->d_name);
+	    newflag+=printfits(hl,filename);
 	  }
 	}
 	else{
-	  newflag+=printfits(hl,entry->d_name);
+	  newflag+=printfits(hl,filename);
 	}
       }
     }
@@ -2329,17 +2354,17 @@ gint printdir(typHLOG *hl){
 	    printf("1: %s %s",entry->d_name,
 		   asctime(localtime(&hl->fr_time)));
 #endif
-	    newflag+=printfits(hl,entry->d_name);
+	    newflag+=printfits(hl,filename);
 	  }
 	}
 	else{
-	  newflag+=printfits(hl,entry->d_name);
+	  newflag+=printfits(hl,filename);
 	}
       }
     }
+    g_free(filename);
   }
-    
-  chdir("..");
+
   closedir(dp);
 
   //check_cal(hl);

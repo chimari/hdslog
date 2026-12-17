@@ -69,7 +69,8 @@ int scp_write_remote(typHLOG *hl, gchar *result_file){
     
     if((fp=fopen(loclfile,"w"))==NULL){
       fprintf(stderr," File Write Error  \"%s\" \n", loclfile);
-      return;
+      g_free(loclfile);
+      return -1;
     }
 
     WriteLog(hl, fp);

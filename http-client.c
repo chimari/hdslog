@@ -1,4 +1,5 @@
 #include "main.h"
+#include <ctype.h>
 
 #define BUF_LEN 65535             /* バッファのサイズ */
 #define BUFFSIZE 65535
@@ -147,9 +148,9 @@ void read_response(int socket, char *p){
         if ( debug_flg ){
 	  fprintf(stderr, "<-- %s", p);fflush(stderr);
         }
-    } while ( isdigit(p[0]) &&
-	      isdigit(p[1]) && 
-	      isdigit(p[2]) &&
+    } while ( isdigit((unsigned char)p[0]) &&
+	      isdigit((unsigned char)p[1]) &&
+	      isdigit((unsigned char)p[2]) &&
 	      p[3]=='-' );
 
 }
@@ -197,7 +198,7 @@ void PortReq(char *IPaddr , int *i1 , int *i2 , int *i3 , int *i4 , int *i5 , in
   char *ip ;
   IPaddr = IPaddr + 3 ;
 
-  while( isdigit(*IPaddr) == 0 ) { IPaddr++ ; }
+  while( isdigit((unsigned char)*IPaddr) == 0 ) { IPaddr++ ; }
 
   ip = strtok(IPaddr,",");
   *i1 = atoi(ip) ;
@@ -217,7 +218,7 @@ void PortReq(char *IPaddr , int *i1 , int *i2 , int *i3 , int *i4 , int *i5 , in
   ip = strtok(NULL,",");
 
   j = 0 ;
-  while ( isdigit(*(ip +j)) != 0 ) { j += 1 ; }
+  while ( isdigit((unsigned char)*(ip +j)) != 0 ) { j += 1 ; }
   ip[j] = '\0' ;
   *i6 = atoi(ip) ;
 }
@@ -233,6 +234,7 @@ gpointer thread_get_camz_list(gpointer gdata){
   http_c_ssl(hl);
 
   if(hl->ploop) g_main_loop_quit(hl->ploop);
+  return NULL;
 }
 
 
@@ -260,7 +262,7 @@ void unchunk(gchar *dss_tmp){
       
       read_size=strlen(cpp);
       for(i=read_size;i>=0;i--){
-	if(isalnum(cpp[i])){
+	if(isalnum((unsigned char)cpp[i])){
 	  crlf_size=read_size-i-1;
 	  break;
 	}

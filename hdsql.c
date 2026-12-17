@@ -4,6 +4,21 @@
 
 gint flat_ow_check;
 
+/* Return the system() wait status; keep diagnostics out of the GUI. */
+static int run_command(const gchar *command){
+  int status=system(command);
+  if(status == -1){
+    g_warning("Cannot execute command: %s: %s", command, strerror(errno));
+  }
+  else if(WIFSIGNALED(status)){
+    g_warning("Command terminated by signal %d: %s", WTERMSIG(status), command);
+  }
+  else if(WIFEXITED(status) && WEXITSTATUS(status) != 0){
+    g_warning("Command exited with status %d: %s", WEXITSTATUS(status), command);
+  }
+  return status;
+}
+
 void check_db_dir(gchar *wdir){
   gchar *db_dir, *com;
   db_dir=g_strconcat(wdir,
@@ -14,7 +29,7 @@ void check_db_dir(gchar *wdir){
     com=g_strconcat("mkdir ",
 		    db_dir,
 		    NULL);
-    system(com);
+    run_command(com);
     g_free(com);
   }
   
@@ -331,13 +346,13 @@ void set_setname(typHLOG *hl, gint i_sel){
       g_free(hl->setname_red[hl->iraf_hdsql_r]);
 
     //if(hl->ap_red[hl->iraf_hdsql_r]){
-      bin=g_strdup_printf("%dx%d", 
+      bin=g_strdup_printf("%ldx%ld",
 			  hl->frame[i_sel].bin1,
 			  hl->frame[i_sel].bin2);
       hl->setname_red[hl->iraf_hdsql_r]=g_strconcat(setup,
 						    bin,
 						    NULL);
-      tbin=g_strdup_printf("?x%d", 
+      tbin=g_strdup_printf("?x%ld",
 			  hl->frame[i_sel].bin2);
       hl->tharname_red[hl->iraf_hdsql_r]=g_strconcat(setup,
 						     tbin,
@@ -352,13 +367,13 @@ void set_setname(typHLOG *hl, gint i_sel){
       g_free(hl->setname_blue[hl->iraf_hdsql_b]);
 
     //if(hl->ap_blue[hl->iraf_hdsql_b]){
-      bin=g_strdup_printf("%dx%d", 
+      bin=g_strdup_printf("%ldx%ld",
 			  hl->frame[i_sel].bin1,
 			  hl->frame[i_sel].bin2);
       hl->setname_blue[hl->iraf_hdsql_b]=g_strconcat(setup,
 						     bin,
 						     NULL);
-      tbin=g_strdup_printf("?x%d", 
+      tbin=g_strdup_printf("?x%ld",
 			  hl->frame[i_sel].bin2);
       hl->tharname_blue[hl->iraf_hdsql_r]=g_strconcat(setup,
 						      tbin,
@@ -542,7 +557,7 @@ void iraf_apall(GtkWidget *widget, gpointer gdata){
     g_free(tmp);
 
     tmp=g_strdup_printf("xdotool key --window %d Return", winid);
-    system(tmp);
+    run_command(tmp);
     g_free(tmp);
   }
   else{
@@ -582,7 +597,7 @@ void iraf_ecreidentify(GtkWidget *widget, gpointer gdata){
     g_free(tmp);
 
     tmp=g_strdup_printf("xdotool key --window %d Return", winid);
-    system(tmp);
+    run_command(tmp);
     g_free(tmp);
   }
   else{
@@ -608,7 +623,7 @@ void iraf_ecidentify(GtkWidget *widget, gpointer gdata){
     g_free(tmp);
 
     tmp=g_strdup_printf("xdotool key --window %d Return", winid);
-    system(tmp);
+    run_command(tmp);
     g_free(tmp);
   }
   else{
@@ -692,7 +707,7 @@ void edit_uparm(typHLOG *hl, gchar *key, gchar *type, gchar *data){
   }
 
   cp_com=g_strconcat("cp ",hl->uparmtmp, " ", infile,NULL);
-  system(cp_com);
+  run_command(cp_com);
   g_free(cp_com);
 
   g_free(infile);
@@ -1215,10 +1230,18 @@ gint get_xdowin(typHLOG *hl, gchar *win_name){
   gchar *tmp;
   FILE *fp;
   gint ret=0, i=0;
+  int status;
   gchar *buf=NULL;
   
   tmp=g_strdup_printf("xdotool search --onlyvisible --all --name \'%s\' > %s", win_name, hl->xdotmp);
-  system(tmp);
+  status=system(tmp);
+  if(status != 0){
+    if(status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 1)
+      g_warning("xdotool search failed (status %d): %s", status, tmp);
+    g_free(tmp);
+    unlink(hl->xdotmp);
+    return 0;
+  }
   g_free(tmp);
 
   if((fp=fopen(hl->xdotmp, "r"))!=NULL){
@@ -1290,12 +1313,13 @@ gboolean send_xdo(typHLOG *hl, gchar *command){
   gint i=0;
   gchar *buf=NULL;
   gboolean ret;
+  int status;
 
   tmp=g_strconcat(command,
 		  " 2> ",
 		  hl->xdotmp,
 		  NULL);
-  system(tmp);
+  status=run_command(tmp);
   
   if((fp=fopen(hl->xdotmp, "r"))!=NULL){
     while(!feof(fp)){
@@ -1310,10 +1334,10 @@ gboolean send_xdo(typHLOG *hl, gchar *command){
   }
   
   // re-atempt
-  if(i>0){
+  if(status != 0 || i>0){
     i=0;
     
-    system(tmp);
+    status=run_command(tmp);
     
     if((fp=fopen(hl->xdotmp, "r"))!=NULL){
       while(!feof(fp)){
@@ -1327,7 +1351,7 @@ gboolean send_xdo(typHLOG *hl, gchar *command){
       fclose(fp);
     }
     
-    if(i>0){
+    if(status != 0 || i>0){
       tmp2=g_strconcat("     <span font_family=\"monospace\">",
 		       tmp,
 		       "</span>",
@@ -1415,7 +1439,10 @@ gint get_cnt(typHLOG *hl, gint i_file){
   cnt_file=g_strdup_printf("%s/result/H%d_cnt",
 			   hl->wdir, i_file);
   if((fp=fopen(cnt_file, "r"))!=NULL){
-    fscanf(fp, "%d", &ret);
+    if(fscanf(fp, "%d", &ret) != 1){
+      fprintf(stderr, "Invalid count file: %s\n", cnt_file);
+      ret=-1;
+    }
     fclose(fp);
   }
 
@@ -1816,7 +1843,7 @@ void iraf_ap(typHLOG *hl, gint i_sel, gint i_file){
       g_free(mask);
       
       tmp=g_strdup_printf("xdotool key --window %d Return", winid);
-      system(tmp);
+      run_command(tmp);
       g_free(tmp);
       
       if(!wait_for_file(hl, "Waiting for an aperture file...")){
@@ -2244,11 +2271,11 @@ void iraf_flat(typHLOG *hl, gint i_sel, gint i_file){
     }
 
     tmp=g_strdup_printf("echo %d >> %s", i_file, hl->flattmp1);
-    system(tmp);
+    run_command(tmp);
     g_free(tmp);
 
     tmp=g_strdup_printf("echo H%domlx >> %s", i_file, hl->flattmp2);
-    system(tmp);
+    run_command(tmp);
     g_free(tmp);
 
     if(hl->iraf_col==COLOR_R){
@@ -2281,12 +2308,12 @@ void make_flat(typHLOG *hl){
   if(winid>0){
     if(flat_ow_check==FLAT_OW_GO){
       tmp=g_strdup_printf("cp %s %s/%s.lst", hl->flattmp1, hl->wdir, hl->file_write);
-      system(tmp);
+      run_command(tmp);
       g_free(tmp);
       unlink(hl->flattmp1);
       
       tmp=g_strdup_printf("cp %s %s/%s_omlx.lst", hl->flattmp2, hl->wdir, hl->file_write);
-      system(tmp);
+      run_command(tmp);
       g_free(tmp);
       unlink(hl->flattmp2);
 
@@ -2730,7 +2757,7 @@ void iraf_thar(typHLOG *hl, gint i_sel, gint i_file){
       g_free(mask);
       
       tmp=g_strdup_printf("xdotool key --window %d Return", winid);
-      system(tmp);
+      run_command(tmp);
       g_free(tmp);
       
       if(!wait_for_file(hl, "Waiting for a ThAr file...")){
@@ -3374,7 +3401,7 @@ void hdslog_OpenFile(typHLOG *hl, guint mode){
 			  hl->wdir,
 			  G_DIR_SEPARATOR_S,
 			  NULL);
-	  system(tmp);
+	  run_command(tmp);
 	  g_free(tmp);
 	  g_free(fits_file);
 
@@ -3388,7 +3415,7 @@ void hdslog_OpenFile(typHLOG *hl, guint mode){
 			  "database",
 			  G_DIR_SEPARATOR_S,
 			  NULL);
-	  system(tmp);
+	  run_command(tmp);
 	  g_free(tmp);
 
 	  tmp=g_strdup_printf("apall %s output=%s.ec t_order=4 t_niterate=5 recenter+ resize+  width=10 radius=30 refer=%s",
@@ -3443,7 +3470,7 @@ void hdslog_OpenFile(typHLOG *hl, guint mode){
 			  hl->wdir,
 			  G_DIR_SEPARATOR_S,
 			  NULL);
-	  system(tmp);
+	  run_command(tmp);
 	  g_free(tmp);
 	  g_free(fits_file);
 
@@ -3457,7 +3484,7 @@ void hdslog_OpenFile(typHLOG *hl, guint mode){
 			  "database",
 			  G_DIR_SEPARATOR_S,
 			  NULL);
-	  system(tmp);
+	  run_command(tmp);
 	  g_free(tmp);
 
 	  tmp=g_strdup_printf("ecreidentify %s shift=0 refer=%s",
