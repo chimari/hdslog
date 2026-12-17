@@ -725,17 +725,25 @@ gboolean close_popup(gpointer data)
   return(FALSE);
 }
 
-gboolean check_file(gpointer data)
-{
-  typHLOG *hl=(typHLOG *)data;
+typedef struct {
+  GtkWidget *dialog;
+  gchar *filename;
+  guint timer_id;
+  gboolean found;
+} FileWaitData;
 
-  if(access(hl->file_wait, F_OK)==0){
-    gtk_main_quit();
-    return(FALSE);
+static gboolean check_file(gpointer data)
+{
+  FileWaitData *wait=(FileWaitData *)data;
+
+  if(access(wait->filename, F_OK)==0){
+    wait->found=TRUE;
+    wait->timer_id=0;
+    /* Complete this dialog, independently of any nested gtk_main(). */
+    gtk_dialog_response(GTK_DIALOG(wait->dialog), GTK_RESPONSE_ACCEPT);
+    return G_SOURCE_REMOVE;
   }
-  else{
-    return(TRUE);
-  }
+  return G_SOURCE_CONTINUE;
 }
 
 gboolean destroy_popup(GtkWidget *w, GdkEvent *event, gint *data)
@@ -838,23 +846,28 @@ gboolean wait_for_file(typHLOG *hl, gchar *msg){
   gchar *tmp;
   GtkWidget *dialog;
   GtkWidget *label;
-  GtkWidget *button;
   GtkWidget *pixmap;
   GtkWidget *hbox;
   GtkWidget *vbox;
-  gint timer;
+  FileWaitData wait={0};
+
+  g_return_val_if_fail(hl != NULL && hl->file_wait != NULL, FALSE);
+  /* Keep the target stable even if another callback changes hl->file_wait. */
+  wait.filename=g_strdup(hl->file_wait);
+  if(access(wait.filename, F_OK)==0){
+    g_free(wait.filename);
+    return TRUE;
+  }
 
   dialog = gtk_dialog_new();
+  /* Retain our reference even if the dialog is destroyed while running. */
+  g_object_ref_sink(dialog);
+  wait.dialog=dialog;
 
   gtk_container_set_border_width(GTK_CONTAINER(dialog),5);
   gtk_window_set_transient_for(GTK_WINDOW(dialog),GTK_WINDOW(hl->w_top));
   gtk_window_set_title(GTK_WINDOW(dialog),"HDS Log Editor : Message");
   gtk_window_set_modal(GTK_WINDOW(dialog),TRUE);
-
-  timer=g_timeout_add(1000, 
-		      (GSourceFunc)check_file,
-		      (gpointer)hl);
-  g_signal_connect(dialog,"delete-event",G_CALLBACK(destroy_popup), &timer);
 
   hbox = gtkut_hbox_new(FALSE,2);
   gtk_container_set_border_width (GTK_CONTAINER (hbox), 0);
@@ -886,10 +899,11 @@ gboolean wait_for_file(typHLOG *hl, gchar *msg){
 		     label,TRUE,TRUE,0);
 
   tmp=g_strconcat("    <span font_family=\"monospace\">",
-		  hl->file_wait,
+		  wait.filename,
 		  "</span>",
 		  NULL);
   label=gtkut_label_new(tmp);
+  g_free(tmp);
 #ifdef USE_GTK3
   gtk_widget_set_halign (label, GTK_ALIGN_START);
   gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
@@ -901,17 +915,21 @@ gboolean wait_for_file(typHLOG *hl, gchar *msg){
 
   gtk_widget_show_all(dialog);
 
-  gtk_main();
-
-  if(GTK_IS_WIDGET(dialog)){
-    gtk_window_set_modal(GTK_WINDOW(dialog),FALSE);
-    gtk_widget_destroy(dialog);
-
-    return(TRUE);
+  /* The file may have appeared while the dialog was being constructed. */
+  if(access(wait.filename, F_OK)==0){
+    wait.found=TRUE;
   }
   else{
-    return(FALSE);
+    wait.timer_id=g_timeout_add(1000, check_file, &wait);
+    gtk_dialog_run(GTK_DIALOG(dialog));
   }
+
+  /* A close/cancel must not leave a callback pointing to this stack frame. */
+  if(wait.timer_id != 0) g_source_remove(wait.timer_id);
+  gtk_widget_destroy(dialog);
+  g_object_unref(dialog);
+  g_free(wait.filename);
+  return wait.found;
 }
 
 
