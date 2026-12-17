@@ -363,6 +363,7 @@ static void refresh_table (GtkWidget *widget, gpointer gdata)
   gint i;
   
   hl=(typHLOG *)gdata;
+  if(hl->scloop) return;
 
   wait_lock(hl);
 
@@ -446,6 +447,8 @@ gboolean create_lock (typHLOG *hl){
 
 static void remove_lock (typHLOG *hl){
   gchar lockfile[256];
+
+  if(!hl->lock_flag) return;
   sprintf(lockfile,"%s%shdslog-%04d%02d%02d-%s.lock",
 	  g_get_tmp_dir(),G_DIR_SEPARATOR_S, 
 	  hl->fr_year,hl->fr_month,hl->fr_day,hl->uname);
@@ -1044,6 +1047,13 @@ int printfits(typHLOG *hl, char *inf){
     return 0;
   }
 
+  if(hl->num>=MAX_FRAME){
+    int close_status=0;
+    fprintf(stderr, "Too many frames; ignoring %s\n", inf);
+    fits_close_file(fptr, &close_status);
+    return 0;
+  }
+
   if((det_id==1)&&(strcmp(last_frame_id,frame_id)!=0)){  //Red
     idnum_tmp=atol(frame_id+5);
 
@@ -1095,6 +1105,7 @@ int printfits(typHLOG *hl, char *inf){
 	hl->observer=g_strdup(observer);
 
 	fits_read_key_str(fptr, "PROP-ID", prop, 0, &status);
+	g_free(hl->prop);
 	hl->prop=g_strdup(prop);
 
 	if(!hl->upd_flag){
@@ -1110,7 +1121,7 @@ int printfits(typHLOG *hl, char *inf){
 	  hl->buf_year=hl->fr_year;
 	  hl->buf_month=hl->fr_month;
 	  hl->buf_day=hl->fr_day;
-	  set_fr_e_date(hl);
+	  /* The main thread updates the date entry after the scan. */
 	}
       }
 
@@ -1201,9 +1212,7 @@ int printfits(typHLOG *hl, char *inf){
     }
   }
 
-  qsort(hl->frame, hl->num, sizeof(FRAMEpara),
-//	(int(*)(FRAMEpara*, FRAMEpara*))npcmp);
-	(int(*)(const void*, const void*))npcmp);
+  /* Sort the display data only after joining the scan worker. */
 
   fits_close_file(fptr, &status);
 
@@ -2127,35 +2136,85 @@ void do_remote (GtkWidget *widget, gpointer gdata)
 }
 
 
+/* Scan only a private copy. Never dispatch the GTK/default context here. */
+static gboolean scan_complete(gpointer data){
+  g_main_loop_quit((GMainLoop *)data);
+  return G_SOURCE_REMOVE;
+}
+
 gpointer thread_scan_command(gpointer gdata){
-  typHLOG *hl=(typHLOG *)gdata;
+  typHLOG *scan=(typHLOG *)gdata;
+  gint status=printdir(scan);
 
-  printdir(hl);
+  /* Queue completion so a fast/empty scan cannot quit before run() starts. */
+  g_idle_add(scan_complete, scan->scloop);
+  return GINT_TO_POINTER(status);
+}
 
-  if(hl->scloop) g_main_loop_quit(hl->scloop);
-  while(my_main_iteration(FALSE));
-
-  return(NULL);
+static gboolean scan_blocks_close(GtkWidget *widget, GdkEvent *event,
+                                  gpointer data){
+  typHLOG *hl=(typHLOG *)data;
+  (void)widget;
+  (void)event;
+  return hl->scloop!=NULL;
 }
 
 static gboolean start_scan_command(gpointer gdata){
   typHLOG *hl=(typHLOG *)gdata;
+  typHLOG *scan;
+  gint first_new, scan_status;
+  gboolean controls_sensitive;
 
   if(hl->scloop) return(FALSE);
 
-  //printf("Parent : Start scanning\n");
-  gtk_label_set_markup(GTK_LABEL(hl->w_status), 
-			 "Scanning...");
-  while(my_main_iteration(FALSE));
-  
+  /* Set the guard before processing any events or disabling the controls. */
   hl->scloop=g_main_loop_new(NULL, FALSE);
-  hl->scthread=g_thread_new("hdslog_scan",
-			    thread_scan_command, (gpointer)hl);
+  controls_sensitive=gtk_widget_get_sensitive(hl->w_box);
+  gtk_widget_set_sensitive(hl->w_box, FALSE);
+  gtk_label_set_markup(GTK_LABEL(hl->w_status), "Scanning...");
+
+  first_new=hl->num;
+  scan=g_new(typHLOG, 1);
+  *scan=*hl;
+  scan->data_dir=g_strdup(hl->data_dir);
+  scan->wdir=g_strdup(hl->wdir);
+  scan->prop=g_strdup(hl->prop);
+  scan->observer=NULL;
+  hl->scthread=g_thread_new("hdslog_scan", thread_scan_command, scan);
   g_main_loop_run(hl->scloop);
-  g_thread_join(hl->scthread);
-  //printf("Parent : Thread end\n");
-  g_main_loop_unref(hl->scloop);
-  hl->scloop=NULL;
+  scan_status=GPOINTER_TO_INT(g_thread_join(hl->scthread));
+  hl->scthread=NULL;
+
+  /* Only appended records belong to the worker. Keep live notes/QL state. */
+  memcpy(hl->frame+first_new, scan->frame+first_new,
+         (scan->num-first_new)*sizeof(FRAMEpara));
+  hl->num=scan->num;
+  if(first_new==0 && hl->num>0){
+    hl->fr_year=scan->fr_year;
+    hl->fr_month=scan->fr_month;
+    hl->fr_day=scan->fr_day;
+    hl->buf_year=scan->buf_year;
+    hl->buf_month=scan->buf_month;
+    hl->buf_day=scan->buf_day;
+    g_free(hl->observer);
+    hl->observer=scan->observer;
+    scan->observer=NULL;
+    g_free(hl->prop);
+    hl->prop=scan->prop;
+    scan->prop=NULL;
+    set_fr_e_date(hl);
+  }
+  qsort(hl->frame, hl->num, sizeof(FRAMEpara),
+        (int(*)(const void*, const void*))npcmp);
+  if(scan_status==0){
+    save_note(hl);
+    hl->seek_time=scan->seek_time;
+  }
+  g_free(scan->data_dir);
+  g_free(scan->wdir);
+  g_free(scan->prop);
+  g_free(scan->observer);
+  g_free(scan);
 
   update_frame_tree(hl);
   hl->num_old=hl->num;
@@ -2178,6 +2237,9 @@ static gboolean start_scan_command(gpointer gdata){
     }
   }
 
+  gtk_widget_set_sensitive(hl->w_box, controls_sensitive);
+  g_main_loop_unref(hl->scloop);
+  hl->scloop=NULL;
   hl->scanning_timer=-1;
   return(FALSE);
 }
@@ -2300,13 +2362,11 @@ void check_cal(typHLOG *hl){
 
 
 gint printdir(typHLOG *hl){
-  GtkTreeIter iter;
   DIR *dp;
   struct dirent *entry;
   struct stat statbuf;
   int newflag=0;
   int i,n;
-  GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
 
   if((dp = opendir(hl->data_dir)) == NULL){
     fprintf(stderr, "cannot open directory: %s\n",hl->data_dir);
@@ -2369,14 +2429,6 @@ gint printdir(typHLOG *hl){
 
   //check_cal(hl);
 
-#ifdef DEBUG
-  fprintf(stderr, "Start Save\n");
-#endif
-  save_note(hl);
-#ifdef DEBUG
-  fprintf(stderr, "End Save\n");
-#endif
-  
   hl->seek_time=time(NULL);
   
 #ifdef DEBUG
@@ -2614,6 +2666,8 @@ void gui_init(typHLOG *hl){
 
   // Main Window 
   hl->w_top = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+  g_signal_connect(hl->w_top, "delete-event",
+                   G_CALLBACK(scan_blocks_close), hl);
   g_signal_connect(hl->w_top, "destroy",
 		   G_CALLBACK(gtk_main_quit),NULL);
   gtk_container_set_border_width(GTK_CONTAINER(hl->w_top),0);
