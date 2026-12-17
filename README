@@ -52,6 +52,119 @@ You can copy this file to other directory as you like.
   - % hdslog <your-data-dir.>
 
 
+## Local Reduction of Existing HDS Data
+
+hdslog also supports local reduction of previously observed HDS data.
+Local mode is selected automatically on hosts whose names do not begin
+with "sumda" or "hdsobcpl"; there is no separate command-line switch.
+
+### Requirements
+
+Install xgterm, xdotool, IRAF, and the HDS reduction package containing
+hdsql through hdsql9. Register the HDS package in the login.cl used by
+your local IRAF session, following:
+  https://github.com/chimari/hds_iraf#readme
+
+Prepare the required calibration files (bad-pixel masks, aperture/order
+references, wavelength references, etc.) for the observing setup.
+The quick-reduction buttons use the standard HDSA00... input filenames.
+hdslog and xgterm must run as the same user on the same X display.
+
+### 1. Start hdslog and Select Directories
+
+Ensure that the initial shared-data directory exists before starting:
+
+    mkdir -p "$HOME/share/HDS"
+    hdslog /absolute/path/to/rawdata
+
+At startup, a folder setup dialog opens in local mode. It can also be
+opened from IRAF -> Folder Setups. Select existing directories:
+
+  Raw data directory:
+    The directory containing the original HDS FITS files.
+    Start hdslog with this directory as its command-line argument.
+
+  Work directory:
+    A writable directory for reduction products and the database/ directory.
+    The initial value is a sibling directory named work if it exists;
+    otherwise it is the raw-data directory. A separate work directory is
+    recommended.
+
+  IRAF uparm directory:
+    The uparm directory actually used by the IRAF session (initially ~/uparm).
+    Check its value with "show uparm" inside IRAF. If the result is a relative
+    path or an IRAF logical path, select the corresponding filesystem directory.
+
+  Shared data directory:
+    The directory containing your reference/calibration files (initially
+    ~/share/HDS). Select the actual calibration directory here if different.
+
+### 2. Start xgterm with the Required Window Title
+
+Run this command in a normal shell:
+
+    xgterm -sb -sl 2000 -title "HDS_IRAF_${USER}" &
+
+For example, the title must be HDS_IRAF_taji when USER is taji.
+Keep exactly one matching xgterm window open and visible, not minimized.
+
+hdslog finds this window by its title and uses xdotool to type IRAF
+commands into it. An ordinary xgterm with a different title is not selected.
+
+### 3. Start IRAF and Match Its Working Directory
+
+In the new xgterm, change to the directory containing the intended login.cl
+and start IRAF using your installed launcher. For example:
+
+    cd /absolute/path/to/iraf_home
+    cl
+
+If your installation uses another launcher, such as irafcl, use that
+instead of cl. Then enter the following commands at the IRAF prompt:
+
+    hds
+    cd /absolute/path/to/work
+    show uparm
+
+The IRAF working directory must match Work directory in hdslog, and
+the IRAF uparm directory must match IRAF uparm directory in hdslog.
+Replace the example paths with your actual directories. If you change
+Work directory in hdslog later, also change directory in the IRAF session.
+Leave IRAF ready at its command prompt before starting a reduction.
+
+### 4. Run the Reduction from hdslog
+
+Select the required data rows, set the appropriate Red/Blue calibration
+references and reduction parameters, and use the corresponding reduction
+buttons. hdslog sends the commands to the titled xgterm; answer any
+interactive IRAF prompts and use its graphics window as usual.
+
+To check window detection, run this in a normal shell:
+
+    xdotool search --onlyvisible --all --name "HDS_IRAF_${USER}"
+
+Exactly one numeric window ID should be printed. No output means that
+no matching visible window was found. Multiple IDs mean that more than
+one matching window is open; close or rename the extra windows.
+
+### Automatic Startup and Troubleshooting
+
+IRAF -> Check/Restart xgterm uses the paths /usr/local/bin/xgterm and
+/usr/local/bin/cl, fixed in XGTERM_COM in main.h. If your installation
+uses different paths, start xgterm manually as described above.
+
+When this menu starts a new window successfully, it sends a change-directory
+command for the configured work directory. When it finds an existing
+window, it only reports that the window is already running; it does not
+change that session's working directory or load the HDS package.
+
+If commands do not reach IRAF, check the window title, X display, visibility,
+and xdotool installation. If hdsql is not found, check the HDS package
+registration in the login.cl used for that session and load it with "hds".
+If parameter files or reduction products cannot be found, recheck the
+work, uparm, raw-data and calibration directories on both sides.
+
+
 ## Lock File
    /tmp/hdslog-yyyymmdd.lock
   will be created during directory scanning.
