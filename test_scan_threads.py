@@ -60,6 +60,6 @@ with tempfile.TemporaryDirectory(prefix='scan-regression-') as temp:
         cmd += ['-Wl,--wrap='+name]
     cmd += shlex.split(os.environ.get('LDFLAGS', '')) + [*pkg('--libs'), '-lm', '-o', str(binary)]
     subprocess.run(cmd, env=env, check=True)
-    for case in ['first-date', 'preserve', 'summit', 'empty', 'missing', 'early', 'bad-header', 'bad-file', 'deferred']:
+    for case in ['first-date', 'preserve', 'summit', 'empty', 'missing', 'early', 'bad-header', 'bad-file']:
         subprocess.run([str(binary), case], env=env, check=True, timeout=20)
-print(('grlog' if grlog else 'hdslog') + ': all nine scan regressions passed')
+print(('grlog' if grlog else 'hdslog') + ': all eight scan regressions passed')

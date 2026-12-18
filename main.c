@@ -363,7 +363,7 @@ static void refresh_table (GtkWidget *widget, gpointer gdata)
   gint i;
   
   hl=(typHLOG *)gdata;
-  if(hl->scloop || hl->ql_running) return;
+  if(hl->scloop) return;
 
   wait_lock(hl);
 
@@ -2156,7 +2156,7 @@ static gboolean scan_blocks_close(GtkWidget *widget, GdkEvent *event,
   typHLOG *hl=(typHLOG *)data;
   (void)widget;
   (void)event;
-  return hl->scloop!=NULL || hl->ql_running;
+  return hl->scloop!=NULL;
 }
 
 static gboolean start_scan_command(gpointer gdata){
@@ -2165,8 +2165,6 @@ static gboolean start_scan_command(gpointer gdata){
   gint first_new, scan_status;
   gboolean controls_sensitive;
 
-  /* Keep a scheduled scan alive until the reduction queue releases it. */
-  if(hl->ql_running) return G_SOURCE_CONTINUE;
   if(hl->scloop) return(FALSE);
 
   /* Set the guard before processing any events or disabling the controls. */
@@ -3625,8 +3623,6 @@ int main(int argc, char* argv[]){
   hl->iraf_hdsql_b=0;
   hl->file_write=NULL;
   hl->file_wait=NULL;
-  hl->ql_running=FALSE;
-  hl->ql_cancelled=FALSE;
   hl->ref_frame=NULL;
 
   hl->auto_red=FALSE;

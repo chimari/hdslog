@@ -56,18 +56,6 @@ static gboolean start_scan_command(gpointer);
 static void remove_lock(typHLOG *);
 #include "scan_functions.h"
 
-#ifndef TEST_GRLOG
-static gboolean resume_scan(gpointer data){
-  ((typHLOG *)data)->ql_running=FALSE;
-  return G_SOURCE_REMOVE;
-}
-static gboolean scan_completed(gpointer loop){
-  if(!updates) return G_SOURCE_CONTINUE;
-  g_main_loop_quit(loop);
-  return G_SOURCE_REMOVE;
-}
-#endif
-
 static gboolean during_scan(gpointer unused){
   (void)unused;
   on_ui(); callbacks++;
@@ -196,20 +184,6 @@ int main(int argc, char **argv){
     g_main_loop_run(hl->scloop);
     g_main_loop_unref(hl->scloop); hl->scloop=NULL;
   }
-  gboolean deferred=!strcmp(argv[1],"deferred");
-#ifndef TEST_GRLOG
-  if(deferred){
-    GMainLoop *loop=g_main_loop_new(NULL,FALSE);
-    hl->ql_running=TRUE;
-    g_timeout_add(1,start_scan_command,hl);
-    g_timeout_add(20,resume_scan,hl);
-    g_timeout_add(1,scan_completed,loop);
-    g_main_loop_run(loop);
-    g_main_loop_unref(loop);
-    assert(!hl->scloop && !hl->scthread && !hl->ql_running);
-  }
-  else
-#endif
   for(int i=0;i<repeats;i++){
     g_idle_add_full(G_PRIORITY_HIGH,during_scan,NULL,NULL);
     start_scan_command(hl);
@@ -218,7 +192,7 @@ int main(int argc, char **argv){
     assert(!scan_blocks_close(NULL,NULL,hl));
     assert(!hl->lock_flag);
   }
-  assert(callbacks==(deferred ? 0 : repeats) && updates==repeats);
+  assert(callbacks==repeats && updates==repeats);
   assert(hl->num==(empty || missing || invalid ? 0 : edit_note ? 2 : 1));
   if(!empty && !missing && !invalid){
     assert(date_changes==(edit_note ? 0 : 1));

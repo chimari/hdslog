@@ -725,27 +725,17 @@ gboolean close_popup(gpointer data)
   return(FALSE);
 }
 
-typedef struct {
-  GtkWidget *dialog;
-  gchar *filename;
-  const gchar *completion;
-  guint timer_id;
-  gboolean found;
-} FileWaitData;
-
-static gboolean check_file(gpointer data)
+gboolean check_file(gpointer data)
 {
-  FileWaitData *wait=(FileWaitData *)data;
+  typHLOG *hl=(typHLOG *)data;
 
-  if(access(wait->completion ? wait->completion : wait->filename, F_OK)==0){
-    wait->found=(access(wait->filename, F_OK)==0);
-    wait->timer_id=0;
-    /* Complete this dialog, independently of any nested gtk_main(). */
-    gtk_dialog_response(GTK_DIALOG(wait->dialog),
-                        wait->found ? GTK_RESPONSE_ACCEPT : GTK_RESPONSE_REJECT);
-    return G_SOURCE_REMOVE;
+  if(access(hl->file_wait, F_OK)==0){
+    gtk_main_quit();
+    return(FALSE);
   }
-  return G_SOURCE_CONTINUE;
+  else{
+    return(TRUE);
+  }
 }
 
 gboolean destroy_popup(GtkWidget *w, GdkEvent *event, gint *data)
@@ -844,40 +834,27 @@ void popup_message(GtkWidget *parent, gchar* stock_id,gint delay, ...){
 }
 
 
-static gboolean wait_for_output(typHLOG *hl, gchar *msg,
-                                const gchar *completion){
+gboolean wait_for_file(typHLOG *hl, gchar *msg){
   gchar *tmp;
   GtkWidget *dialog;
   GtkWidget *label;
+  GtkWidget *button;
   GtkWidget *pixmap;
   GtkWidget *hbox;
   GtkWidget *vbox;
-  FileWaitData wait={0};
-
-  g_return_val_if_fail(hl != NULL && hl->file_wait != NULL, FALSE);
-  /* Keep the target stable even if another callback changes hl->file_wait. */
-  wait.filename=g_strdup(hl->file_wait);
-  wait.completion=completion;
-  if(!completion && access(wait.filename, F_OK)==0){
-    g_free(wait.filename);
-    return TRUE;
-  }
+  gint timer;
 
   dialog = gtk_dialog_new();
-  /* Retain our reference even if the dialog is destroyed while running. */
-  g_object_ref_sink(dialog);
-  wait.dialog=dialog;
 
   gtk_container_set_border_width(GTK_CONTAINER(dialog),5);
   gtk_window_set_transient_for(GTK_WINDOW(dialog),GTK_WINDOW(hl->w_top));
   gtk_window_set_title(GTK_WINDOW(dialog),"HDS Log Editor : Message");
   gtk_window_set_modal(GTK_WINDOW(dialog),TRUE);
-#ifdef USE_GTK3
-  gtk_dialog_add_button(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL);
-#else
-  gtk_dialog_add_button(GTK_DIALOG(dialog), GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL);
-#endif
 
+  timer=g_timeout_add(1000, 
+		      (GSourceFunc)check_file,
+		      (gpointer)hl);
+  g_signal_connect(dialog,"delete-event",G_CALLBACK(destroy_popup), &timer);
 
   hbox = gtkut_hbox_new(FALSE,2);
   gtk_container_set_border_width (GTK_CONTAINER (hbox), 0);
@@ -909,11 +886,10 @@ static gboolean wait_for_output(typHLOG *hl, gchar *msg,
 		     label,TRUE,TRUE,0);
 
   tmp=g_strconcat("    <span font_family=\"monospace\">",
-		  wait.filename,
+		  hl->file_wait,
 		  "</span>",
 		  NULL);
   label=gtkut_label_new(tmp);
-  g_free(tmp);
 #ifdef USE_GTK3
   gtk_widget_set_halign (label, GTK_ALIGN_START);
   gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
@@ -925,85 +901,17 @@ static gboolean wait_for_output(typHLOG *hl, gchar *msg,
 
   gtk_widget_show_all(dialog);
 
-  /* The file may have appeared while the dialog was being constructed. */
-  if(access(completion ? completion : wait.filename, F_OK)==0){
-    wait.found=(access(wait.filename, F_OK)==0);
+  gtk_main();
+
+  if(GTK_IS_WIDGET(dialog)){
+    gtk_window_set_modal(GTK_WINDOW(dialog),FALSE);
+    gtk_widget_destroy(dialog);
+
+    return(TRUE);
   }
   else{
-    wait.timer_id=g_timeout_add(1000, check_file, &wait);
-    gtk_dialog_run(GTK_DIALOG(dialog));
+    return(FALSE);
   }
-
-  /* A close/cancel must not leave a callback pointing to this stack frame. */
-  if(wait.timer_id != 0) g_source_remove(wait.timer_id);
-  gtk_widget_destroy(dialog);
-  g_object_unref(dialog);
-  g_free(wait.filename);
-  return wait.found;
-}
-
-
-gboolean wait_for_file(typHLOG *hl, gchar *msg){
-  gboolean ok=wait_for_output(hl, msg, NULL);
-  if(!ok && hl->ql_running) hl->ql_cancelled=TRUE;
-  return ok;
-}
-
-/* A FITS file can appear long before hdsql returns (getcnt/splot, etc.).
- * Append a CL statement on the SAME command line. Its marker is produced only
- * after the task has returned; never send the next frame based on F_OK alone.
- * No changes to the installed IRAF scripts are required.
- */
-static gboolean send_iraf_and_wait(typHLOG *hl, const gchar *type_command,
-                                   gchar *message){
-  gchar **args=NULL, *marker=NULL, *line=NULL, *quoted=NULL, *command=NULL;
-  gint argc=0, fd;
-  gboolean ok=FALSE;
-  GError *error=NULL;
-
-  if(!g_shell_parse_argv(type_command, &argc, &args, &error) || argc!=5 ||
-     strcmp(args[0], "xdotool") || strcmp(args[1], "type") ||
-     strcmp(args[2], "--window")){
-    g_warning("Invalid IRAF terminal command: %s", error ? error->message : type_command);
-    g_clear_error(&error);
-    goto done;
-  }
-  fd=g_file_open_tmp("hdslog-iraf-XXXXXX", &marker, &error);
-  if(fd<0){
-    g_warning("Cannot create IRAF completion marker: %s", error->message);
-    g_clear_error(&error);
-    goto done;
-  }
-  close(fd);
-  if(unlink(marker)!=0) goto done;
-
-  line=g_strdup_printf("%s; print (\"hdslog done\", > \"%s\")", args[4], marker);
-  quoted=g_shell_quote(line);
-  command=g_strdup_printf("xdotool type --window %s %s", args[3], quoted);
-  if(!send_xdo(hl, command)) goto done;
-  g_free(command);
-  command=g_strdup_printf("xdotool key --window %s Return", args[3]);
-  if(!send_xdo(hl, command)) goto done;
-  ok=wait_for_output(hl, message, marker);
-  if(!ok && access(marker, F_OK)==0 && access(hl->file_wait, F_OK)!=0){
-    popup_message(hl->w_top,
-#ifdef USE_GTK3
-                  "dialog-warning",
-#else
-                  GTK_STOCK_DIALOG_WARNING,
-#endif
-                  -1, "IRAF finished without creating the expected output.",
-                  "Please check the IRAF terminal for errors.", NULL);
-  }
-done:
-  if(marker) unlink(marker);
-  g_free(marker);
-  g_free(command);
-  g_free(quoted);
-  g_free(line);
-  g_strfreev(args);
-  if(!ok) hl->ql_cancelled=TRUE;
-  return ok;
 }
 
 
@@ -1315,99 +1223,53 @@ gchar *get_indir(typHLOG *hl){
 }
 
 
-/* Positive: one matching visible window; zero: no match; negative: count.
- * Search failures have their own sentinel and must never mean "no terminal".
- */
-#define XDO_SEARCH_ERROR G_MININT
-
+// Return Win Number (only 1 window)
+//        0  (No window)
+//        -1 (2 or more window)
 gint get_xdowin(typHLOG *hl, gchar *win_name){
-  gchar *escaped=g_regex_escape_string(win_name, -1);
-  gchar *pattern=g_strdup_printf("^%s$", escaped);
-  gchar *args[]={"xdotool", "search", "--onlyvisible", "--all", "--name", pattern, NULL};
-  gint result=XDO_SEARCH_ERROR;
-  (void)hl;
-  g_free(escaped);
-
-  for(guint attempt=0; attempt<3; attempt++){
-    gchar *output=NULL, *errors=NULL;
-    GError *error=NULL;
-    gint status=0;
-    gboolean spawned, bad_window;
-    GdkDisplay *display=gdk_display_get_default();
-
-    /* Finish our pending dialog destruction before xdotool walks the tree. */
-    if(display) gdk_display_sync(display);
-    spawned=g_spawn_sync(NULL, args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
-                         &output, &errors, &status, &error);
-    bad_window=errors && strstr(errors, "BadWindow");
-    if(bad_window){
-      /* Older xdotool can abort on an unrelated window disappearing. Never
-       * trust its partial output: that could hide a second matching window.
-       */
-      g_free(output);
-      g_free(errors);
-      g_clear_error(&error);
-      if(attempt<2){ g_usleep(20000); continue; }
-      g_printerr("IRAF window search failed after 3 attempts (BadWindow).\n");
-      break;
-    }
-    if(!spawned || !WIFEXITED(status) || WEXITSTATUS(status)>1 ||
-       (errors && *g_strstrip(errors))){
-      g_printerr("IRAF window search failed: %s\n",
-                 error ? error->message : errors && *errors ? errors : "xdotool failed");
-    }
-    else if(WEXITSTATUS(status)==1){
-      /* Exit 1 with no diagnostic and no output is xdotool's no-match case. */
-      if(!output || !*g_strstrip(output)) result=0;
-      else g_printerr("IRAF window search returned partial output with failure.\n");
-    }
-    else{
-      gchar **lines=g_strsplit(output ? output : "", "\n", -1);
-      gint count=0, id=0;
-      gboolean valid=TRUE;
-      for(guint n=0; lines[n]; n++){
-        gchar *line=g_strstrip(lines[n]), *end=NULL;
-        guint64 value;
-        if(!*line) continue;
-        value=g_ascii_strtoull(line, &end, 10);
-        if(*line<'0' || *line>'9' || !end || *end || value==0 || value>G_MAXINT){
-          valid=FALSE;
-          break;
-        }
-        id=(gint)value;
-        count++;
-      }
-      if(valid) result=count==1 ? id : -count;
-      else g_printerr("IRAF window search returned an invalid window ID.\n");
-      g_strfreev(lines);
-    }
-    g_free(output);
-    g_free(errors);
-    g_clear_error(&error);
-    break;
+  gchar *tmp;
+  FILE *fp;
+  gint ret=0, i=0;
+  int status;
+  gchar *buf=NULL;
+  
+  tmp=g_strdup_printf("xdotool search --onlyvisible --all --name \'%s\' > %s", win_name, hl->xdotmp);
+  status=system(tmp);
+  if(status != 0){
+    if(status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 1)
+      g_warning("xdotool search failed (status %d): %s", status, tmp);
+    g_free(tmp);
+    unlink(hl->xdotmp);
+    return 0;
   }
-  g_free(pattern);
-  return result;
+  g_free(tmp);
+
+  if((fp=fopen(hl->xdotmp, "r"))!=NULL){
+    while(!feof(fp)){
+      if((buf=fgets_new(fp))!=NULL){
+	ret=(gint)g_strtod(buf,NULL);
+	i++;
+	g_free(buf);
+      }
+    }
+    fclose(fp);
+  }
+  else{
+    return(ret);
+  }
+  unlink(hl->xdotmp);
+
+  if(i==1){
+    return(ret);
+  }
+  else{
+    return(-i);
+  }
 }
 
 
 void xdo_error(typHLOG *hl, gint winid){
   gchar *tmp;
-
-  if(winid==XDO_SEARCH_ERROR){
-    popup_message(hl->w_top,
-#ifdef USE_GTK3
-                  "dialog-warning",
-#else
-                  GTK_STOCK_DIALOG_WARNING,
-#endif
-                  -1,
-                  "Could not search for the IRAF window.",
-                  "The terminal may still be open. Check the console for the xdotool error,",
-                  "then retry after other windows have finished opening or closing.",
-                  NULL);
-    return;
-  }
 
   if (winid==0){
     popup_message(hl->w_top, 
@@ -1530,20 +1392,14 @@ gint iraf_quit_tk(typHLOG *hl){
   gchar *tmp;
 
   tkid=get_xdowin(hl, "irafterm");
-  if(tkid==XDO_SEARCH_ERROR){
-    xdo_error(hl, tkid);
-    return tkid;
-  }
   if(tkid>0){
     tmp=g_strdup_printf("xdotool key --window %d q", tkid);
-    gboolean ok=send_xdo(hl, tmp);
+    if(!send_xdo(hl, tmp)) return(0);
     g_free(tmp);
-    if(!ok) return -1;
 
     tmp=g_strdup_printf("xdotool key --window %d Return", tkid);
-    ok=send_xdo(hl, tmp);
+    if(!send_xdo(hl, tmp)) return(0);
     g_free(tmp);
-    if(!ok) return -1;
 
     return(1);
   }
@@ -1606,7 +1462,6 @@ void iraf_obj(typHLOG *hl, gint i_sel, gint i_file){
   gdouble ge_low0, ge_high0;
   gint i_reduced_old;
   gint cnt;
-  gboolean command_ok=TRUE;
 
   if(hl->iraf_col==COLOR_R){
     if(hl->flag_ap_red[hl->iraf_hdsql_r]){
@@ -1699,13 +1554,11 @@ void iraf_obj(typHLOG *hl, gint i_sel, gint i_file){
 		  "    - wavelength calibrated ThAr",
 		  "frames also to make better quick looks.",
 		  NULL);
-      hl->ql_cancelled=TRUE;
       return;
   }
   
 
-  if(!hl->ql_running && (tkid=iraf_quit_tk(hl))<0){
-    hl->ql_cancelled=TRUE;
+  if((tkid=iraf_quit_tk(hl))<0){
     return;
   }
 
@@ -1736,7 +1589,10 @@ void iraf_obj(typHLOG *hl, gint i_sel, gint i_file){
 
 
     if(splot_flag){
-      /* Reuse the result; display the last spectrum after the queue. */
+      tmp=g_strdup_printf("xdotool type --window %d \'splot %s %d\'", 
+			  winid, hl->file_wait, sp_line0);
+      send_xdo(hl, tmp);
+      g_free(tmp);
     }
     else{
       indir=get_indir(hl);
@@ -1750,7 +1606,7 @@ void iraf_obj(typHLOG *hl, gint i_sel, gint i_file){
 			   (hl->iraf_col==COLOR_R) ? "R" : "B");
       edit_uparm(hl,"mb_refer","s",mask);
 
-      tmp1=g_strdup_printf("xdotool type --window %d \'%s %d indir=%s batch- overw+ oversca+ biassub- maskbad+ mb_refe=%s linear+ cosmicr+ scatter+ sc_refe=%s sc_inte%s sc_rece- sc_resi%s sc_edit%s sc_fitt%s xtalk-",
+      tmp1=g_strdup_printf("xdotool type --window %d \'%s %d indir=%s overw+ oversca+ biassub- maskbad+ mb_refe=%s linear+ cosmicr+ scatter+ sc_refe=%s sc_inte%s sc_rece- sc_resi%s sc_edit%s sc_fitt%s xtalk-", 
 			   winid, 
 			   (hl->iraf_col==COLOR_R) ? 
 			   hdsql_red[hl->iraf_hdsql_r] : hdsql_blue[hl->iraf_hdsql_b], 
@@ -1797,7 +1653,7 @@ void iraf_obj(typHLOG *hl, gint i_sel, gint i_file){
       }
 
       if(thar_ret){
-	tmp3=g_strdup_printf(" wavecal+ wv_refer=%s remask+ rvcorre+ getcnt%s ge_stx=%d ge_edx=%d ge_low=%.1lf ge_high=%.1lf splot- sp_line=%d\'",
+	tmp3=g_strdup_printf(" wavecal+ wv_refer=%s remask+ rvcorre+ getcnt%s ge_stx=%d ge_edx=%d ge_low=%.1lf ge_high=%.1lf splot+ sp_line=%d\'", 
 			     (hl->iraf_col==COLOR_R) ? 
 			     hl->thar_red[hl->iraf_hdsql_r] : hl->thar_blue[hl->iraf_hdsql_b],
 			     (ge_cnt0) ? "+" : "-",
@@ -1805,14 +1661,14 @@ void iraf_obj(typHLOG *hl, gint i_sel, gint i_file){
 			     sp_line0);
       }
       else{
-	tmp3=g_strdup_printf(" wavecal- remask- rvcorre- getcnt%s ge_stx=%d ge_edx=%d  ge_low=%.1lf ge_high=%.1lf splot- sp_line=%d\'",
+	tmp3=g_strdup_printf(" wavecal- remask- rvcorre- getcnt%s ge_stx=%d ge_edx=%d  ge_low=%.1lf ge_high=%.1lf splot+ sp_line=%d\'", 
 			     (ge_cnt0) ? "+" : "-",
 			     ge_stx0, ge_edx0,ge_low0,ge_high0,
 			     sp_line0);
       }
 
       tmp=g_strconcat(tmp1,tmp2,tmp3,NULL);
-      command_ok=send_iraf_and_wait(hl, tmp, "Waiting for a Quick Look result file...");
+      send_xdo(hl, tmp);
       g_free(tmp);
       g_free(tmp1);
       g_free(tmp2);
@@ -1821,7 +1677,13 @@ void iraf_obj(typHLOG *hl, gint i_sel, gint i_file){
       g_free(mask);
     }
 
-    if(!command_ok) return;
+    tmp=g_strdup_printf("xdotool key --window %d Return", winid);
+    send_xdo(hl, tmp);
+    g_free(tmp);
+
+    if(!wait_for_file(hl, "Waiting for a Quick Look result file...")){
+      return;
+    }
 
     i_reduced_old=abs(hl->i_reduced)-1;
 
@@ -1850,7 +1712,6 @@ void iraf_obj(typHLOG *hl, gint i_sel, gint i_file){
     }
   }
   else{
-    hl->ql_cancelled=TRUE;
     xdo_error(hl, winid);
   }
 }
@@ -1875,128 +1736,46 @@ void ql_obj_foreach (GtkTreeModel *model, GtkTreePath *path, GtkTreeIter *iter, 
 }
 
 
-typedef void (*QlSelectionFunc)(GtkTreeModel *, GtkTreePath *, GtkTreeIter *, gpointer);
-void make_flat(typHLOG *hl);
+void ql_obj_red(GtkWidget *w, gpointer gdata){
+  typHLOG *hl=(typHLOG *)gdata;
+  gchar *tmp;
+  gchar *cmdline;
+  GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
+  GtkTreeSelection *selection = gtk_tree_view_get_selection (GTK_TREE_VIEW(hl->frame_tree));
+  gint tmp_scr=hl->scr_flag;
 
-static void plot_last_result(typHLOG *hl, gint i){
-  gchar *title, *output, *quoted, *command;
-  gint winid, order;
-  glong id=hl->frame[i].idnum+(hl->iraf_col==COLOR_B ? 1 : 0);
-  output=g_strdup_printf("%s/result/H%ld.fits", hl->wdir, id);
-  if(access(output, F_OK)!=0){ g_free(output); return; }
-  title=g_strdup_printf("HDS_IRAF_%s", hl->uname);
-  winid=get_xdowin(hl, title);
-  g_free(title);
-  order=hl->iraf_col==COLOR_R ? hl->qp_r[hl->iraf_hdsql_r].sp_line :
-                              hl->qp_b[hl->iraf_hdsql_b].sp_line;
-  if(winid>0){
-    gchar *line=g_strdup_printf("splot %s %d", output, order);
-    quoted=g_shell_quote(line);
-    command=g_strdup_printf("xdotool type --window %d %s", winid, quoted);
-    if(send_xdo(hl, command)){
-      g_free(command);
-      command=g_strdup_printf("xdotool key --window %d Return", winid);
-      send_xdo(hl, command);
-    }
-    g_free(command);
-    g_free(quoted);
-    g_free(line);
-  }
-  g_free(output);
+  if(hl->file_head!=FILE_HDSA) return;
+  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo),
+			   SCR_NONE);
+
+  hl->iraf_col=COLOR_R;
+
+  gtk_tree_selection_selected_foreach (selection, ql_obj_foreach, (gpointer)hl);
+
+  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo),
+			   tmp_scr);
 }
 
-/* Quit the previous plot once, then verify that CL can execute a statement
- * before typing any reduction command.
- */
-static gboolean synchronize_iraf(typHLOG *hl){
-  gint tkid=iraf_quit_tk(hl), winid;
-  gchar *title, *command, *old_wait;
-  gboolean ok;
-  if(tkid<0){ hl->ql_cancelled=TRUE; return FALSE; }
-  if(tkid==0) return TRUE;
-  title=g_strdup_printf("HDS_IRAF_%s", hl->uname);
-  winid=get_xdowin(hl, title);
-  g_free(title);
-  if(winid<=0){
-    hl->ql_cancelled=TRUE;
-    xdo_error(hl, winid);
-    return FALSE;
-  }
-  command=g_strdup_printf("xdotool type --window %d 'print (\"hdslog ready\")'", winid);
-  old_wait=hl->file_wait;
-  hl->file_wait=g_strdup(hl->wdir);
-  ok=send_iraf_and_wait(hl, command,
-      "Waiting for IRAF to finish the previous plot. Close graphics with q if needed.");
-  g_free(hl->file_wait);
-  hl->file_wait=old_wait;
-  g_free(command);
-  return ok;
+void ql_obj_blue(GtkWidget *w, gpointer gdata){
+  typHLOG *hl=(typHLOG *)gdata;
+  gchar *tmp;
+  gchar *cmdline;
+  GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
+  GtkTreeSelection *selection = gtk_tree_view_get_selection (GTK_TREE_VIEW(hl->frame_tree));
+  gint tmp_scr=hl->scr_flag;
+
+  if(hl->file_head!=FILE_HDSA) return;
+  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo),
+			   SCR_NONE);
+
+  hl->iraf_col=COLOR_B;
+
+  gtk_tree_selection_selected_foreach (selection, ql_obj_foreach, (gpointer)hl);
+
+  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo),
+			   tmp_scr);
 }
 
-static void ql_run_selection(typHLOG *hl, gint color, QlSelectionFunc action,
-                              gboolean flat, gboolean plot){
-  GtkTreeSelection *selection;
-  GtkTreeModel *model;
-  GtkTreeIter iter;
-  GList *paths, *p;
-  GArray *indices;
-  gint old_scroll, last=-1;
-  gboolean sensitive;
-
-  if(hl->file_head!=FILE_HDSA || hl->ql_running || hl->scthread) return;
-  selection=gtk_tree_view_get_selection(GTK_TREE_VIEW(hl->frame_tree));
-  paths=gtk_tree_selection_get_selected_rows(selection, &model);
-  indices=g_array_new(FALSE, FALSE, sizeof(gint));
-  for(p=paths; p; p=p->next){
-    gint i;
-    if(gtk_tree_model_get_iter(model, &iter, p->data)){
-      gtk_tree_model_get(model, &iter, COLUMN_FRAME_NUMBER, &i, -1);
-      if(i>=0 && i<hl->num) g_array_append_val(indices, i);
-    }
-    gtk_tree_path_free(p->data);
-  }
-  g_list_free(paths);
-  if(!indices->len){ g_array_free(indices, TRUE); return; }
-
-  hl->ql_running=TRUE;
-  hl->ql_cancelled=FALSE;
-  old_scroll=hl->scr_flag;
-  sensitive=gtk_widget_get_sensitive(hl->w_box);
-  gtk_widget_set_sensitive(hl->w_box, FALSE);
-  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo), SCR_NONE);
-  hl->iraf_col=color;
-  if(!synchronize_iraf(hl)) goto finish;
-  if(flat){
-    flat_ow_check=FLAT_OW_NONE;
-    unlink(hl->flattmp1);
-    unlink(hl->flattmp2);
-  }
-  for(guint n=0; n<indices->len && !hl->ql_cancelled; n++){
-    gint i=g_array_index(indices, gint, n);
-    GtkTreePath *path=gtk_tree_path_new_from_indices(i, -1);
-    if(gtk_tree_model_get_iter(model, &iter, path)){
-      action(model, path, &iter, hl);
-      last=i;
-    }
-    gtk_tree_path_free(path);
-    if(flat && flat_ow_check==FLAT_OW_ABORT) break;
-  }
-  if(flat && !hl->ql_cancelled && flat_ow_check!=FLAT_OW_ABORT) make_flat(hl);
-  if(plot && !hl->ql_cancelled && last>=0) plot_last_result(hl, last);
-finish:
-  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo), old_scroll);
-  gtk_widget_set_sensitive(hl->w_box, sensitive);
-  hl->ql_running=FALSE;
-  g_array_free(indices, TRUE);
-}
-
-void ql_obj_red(GtkWidget *w, gpointer data){
-  ql_run_selection(data, COLOR_R, ql_obj_foreach, FALSE, TRUE);
-}
-
-void ql_obj_blue(GtkWidget *w, gpointer data){
-  ql_run_selection(data, COLOR_B, ql_obj_foreach, FALSE, TRUE);
-}
 
 ///////////////// Ap ///////////////////
 
@@ -2287,7 +2066,6 @@ void ql_ap_foreach (GtkTreeModel *model, GtkTreePath *path,
 
 void ql_ap_red(GtkWidget *w, gpointer gdata){
   typHLOG *hl=(typHLOG *)gdata;
-  if(hl->ql_running) return;
   gchar *tmp;
   gchar *cmdline;
   GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
@@ -2329,7 +2107,6 @@ void ql_ap_red(GtkWidget *w, gpointer gdata){
 
 void ql_ap_blue(GtkWidget *w, gpointer gdata){
   typHLOG *hl=(typHLOG *)gdata;
-  if(hl->ql_running) return;
   gchar *tmp;
   gchar *cmdline;
   GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
@@ -2374,7 +2151,6 @@ void iraf_flat(typHLOG *hl, gint i_sel, gint i_file){
   gchar *tmp, *indir, *set_name;
   gint winid;
   gint tkid;
-  gboolean command_ok=TRUE;
   gchar *mask;
 
   if(strcmp(hl->frame[i_sel].name,"FLAT")!=0){
@@ -2448,7 +2224,7 @@ void iraf_flat(typHLOG *hl, gint i_sel, gint i_file){
   }
 
 
-  if(!hl->ql_running && (tkid=iraf_quit_tk(hl))<0){
+  if((tkid=iraf_quit_tk(hl))<0){
     db_check(hl, CAL_FLAT);
     return;
   }
@@ -2480,14 +2256,16 @@ void iraf_flat(typHLOG *hl, gint i_sel, gint i_file){
 			i_file,
 			indir,
 			mask);
-    command_ok=send_iraf_and_wait(hl, tmp, "Waiting for a flat file...");
+    send_xdo(hl, tmp);
     g_free(tmp);
     g_free(indir);
     g_free(mask);
       
+    tmp=g_strdup_printf("xdotool key --window %d Return", winid);
+    send_xdo(hl, tmp);
+    g_free(tmp);
 
-    if(!command_ok){
-      flat_ow_check=FLAT_OW_ABORT;
+    if(!wait_for_file(hl, "Waiting for a flat file...")){
       db_check(hl, CAL_FLAT);
       return;
     }
@@ -2508,11 +2286,6 @@ void iraf_flat(typHLOG *hl, gint i_sel, gint i_file){
     }
     frame_tree_update_ql(hl, i_sel);
   }
-  else{
-    flat_ow_check=FLAT_OW_ABORT;
-    hl->ql_cancelled=TRUE;
-    xdo_error(hl, winid);
-  }
 
   db_check(hl, CAL_FLAT);
 }
@@ -2523,10 +2296,9 @@ void make_flat(typHLOG *hl){
   gchar *tmp;
   gchar *scfile=NULL, *nmfile=NULL;
   gint tkid;
-  gboolean command_ok=TRUE;
   gint i_sel;
 
-  if(!hl->ql_running && (tkid=iraf_quit_tk(hl))<0){
+  if((tkid=iraf_quit_tk(hl))<0){
     return;
   }
 
@@ -2560,11 +2332,14 @@ void make_flat(typHLOG *hl){
 			  winid, 
 			  hl->file_write,
 			  hl->file_write);
-      command_ok=send_iraf_and_wait(hl, tmp, "Waiting for an imcombined flat file...");
+      send_xdo(hl, tmp);
       g_free(tmp);
       
+      tmp=g_strdup_printf("xdotool key --window %d Return", winid);
+      send_xdo(hl, tmp);
+      g_free(tmp);
 
-      if(!command_ok){
+      if(!wait_for_file(hl, "Waiting for an imcombined flat file...")){
 	return;
       }
     }
@@ -2596,7 +2371,6 @@ void make_flat(typHLOG *hl){
 			      ".fits",
 			      NULL);
 
-    command_ok=TRUE;
     if(ow_check(hl, scfile)){
       if(access(hl->file_wait, F_OK)==0){
 	unlink(hl->file_wait);
@@ -2608,12 +2382,15 @@ void make_flat(typHLOG *hl){
 			  scfile,
 			  (hl->iraf_col==COLOR_R) ? 
 			  hl->ap_red[hl->iraf_hdsql_r] : hl->ap_blue[hl->iraf_hdsql_b]);
-      command_ok=send_iraf_and_wait(hl, tmp, "Waiting for an apscattered flat file...");
+      send_xdo(hl, tmp);
       g_free(tmp);
       
+      tmp=g_strdup_printf("xdotool key --window %d Return", winid);
+      send_xdo(hl, tmp);
+      g_free(tmp);
     }
 
-    if(!command_ok){
+    if(!wait_for_file(hl, "Waiting for an apscattered flat file...")){
       return;
     }
 
@@ -2720,13 +2497,15 @@ void make_flat(typHLOG *hl){
 				nmfile,
 				(hl->iraf_col==COLOR_R) ? 
 				hl->ap_red[hl->iraf_hdsql_r] : hl->ap_blue[hl->iraf_hdsql_b]);
-	    command_ok=send_iraf_and_wait(hl, tmp, "Waiting for an apnormalized flat file...");
+	    send_xdo(hl, tmp);
 	    g_free(tmp);
       
-
+	    tmp=g_strdup_printf("xdotool key --window %d Return", winid);
+	    send_xdo(hl, tmp);
+	    g_free(tmp);
 	  }
 
-	  if(!command_ok){
+	  if(!wait_for_file(hl, "Waiting for an apnormalized flat file...")){
 	    return;
 	  }
 
@@ -2765,13 +2544,15 @@ void make_flat(typHLOG *hl){
 				nmfile,
 				(hl->iraf_col==COLOR_R) ? 
 				hl->ap_red[hl->iraf_hdsql_r] : hl->ap_blue[hl->iraf_hdsql_b]);
-	    command_ok=send_iraf_and_wait(hl, tmp, "Waiting for an apflattened flat file...");
+	    send_xdo(hl, tmp);
 	    g_free(tmp);
       
-
+	    tmp=g_strdup_printf("xdotool key --window %d Return", winid);
+	    send_xdo(hl, tmp);
+	    g_free(tmp);
 	  }
 
-	  if(!command_ok){
+	  if(!wait_for_file(hl, "Waiting for an apflattened flat file...")){
 	    return;
 	  }
 
@@ -2827,13 +2608,58 @@ void ql_flat_foreach (GtkTreeModel *model, GtkTreePath *path,
   iraf_flat(hl, i, i_file);
 }
 
-void ql_flat_red(GtkWidget *w, gpointer data){
-  ql_run_selection(data, COLOR_R, ql_flat_foreach, TRUE, FALSE);
+void ql_flat_red(GtkWidget *w, gpointer gdata){
+  typHLOG *hl=(typHLOG *)gdata;
+  gchar *tmp;
+  GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
+  GtkTreeSelection *selection = gtk_tree_view_get_selection (GTK_TREE_VIEW(hl->frame_tree));
+  gint i_rows;
+  gint tmp_scr=hl->scr_flag;
+
+  if(hl->file_head!=FILE_HDSA) return;
+  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo),
+			   SCR_NONE);
+
+  hl->iraf_col=COLOR_R;
+
+  i_rows=gtk_tree_selection_count_selected_rows (selection);
+
+  flat_ow_check=FLAT_OW_NONE;
+
+  gtk_tree_selection_selected_foreach (selection, ql_flat_foreach, (gpointer)hl);
+
+  if(flat_ow_check!=FLAT_OW_ABORT) make_flat(hl);
+
+  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo),
+			   tmp_scr);
 }
 
-void ql_flat_blue(GtkWidget *w, gpointer data){
-  ql_run_selection(data, COLOR_B, ql_flat_foreach, TRUE, FALSE);
+void ql_flat_blue(GtkWidget *w, gpointer gdata){
+  typHLOG *hl=(typHLOG *)gdata;
+  gchar *tmp;
+  GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
+  GtkTreeSelection *selection = gtk_tree_view_get_selection (GTK_TREE_VIEW(hl->frame_tree));
+  gint i_rows;
+  gint tmp_scr=hl->scr_flag;
+
+  if(hl->file_head!=FILE_HDSA) return;
+  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo),
+			   SCR_NONE);
+
+  hl->iraf_col=COLOR_B;
+
+  i_rows=gtk_tree_selection_count_selected_rows (selection);
+
+  flat_ow_check=FLAT_OW_NONE;
+  
+  gtk_tree_selection_selected_foreach (selection, ql_flat_foreach, (gpointer)hl);
+
+  if(flat_ow_check!=FLAT_OW_ABORT) make_flat(hl);
+
+  gtk_combo_box_set_active(GTK_COMBO_BOX(hl->scr_combo),
+			   tmp_scr);
 }
+
 
 ///////////////// ThAr /////////////////
 
@@ -2956,6 +2782,7 @@ void iraf_thar(typHLOG *hl, gint i_sel, gint i_file){
       tmp=g_strdup_printf("xdotool key --window %d Return", winid);
       send_xdo(hl, tmp);
       g_free(tmp);
+      
       
       if(hl->iraf_col==COLOR_R){
 	if(hl->thar_red[hl->iraf_hdsql_r]) g_free(hl->thar_red[hl->iraf_hdsql_r]);
@@ -3174,7 +3001,6 @@ void ql_thar_foreach (GtkTreeModel *model, GtkTreePath *path,
 
 void ql_thar_red(GtkWidget *w, gpointer gdata){
   typHLOG *hl=(typHLOG *)gdata;
-  if(hl->ql_running) return;
   gchar *tmp;
   gchar *cmdline;
   GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
@@ -3216,7 +3042,6 @@ void ql_thar_red(GtkWidget *w, gpointer gdata){
 
 void ql_thar_blue(GtkWidget *w, gpointer gdata){
   typHLOG *hl=(typHLOG *)gdata;
-  if(hl->ql_running) return;
   gchar *tmp;
   gchar *cmdline;
   GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
@@ -4245,7 +4070,6 @@ void ql_find_foreach (GtkTreeModel *model, GtkTreePath *path,
 
 void ql_find_red(GtkWidget *w, gpointer gdata){
   typHLOG *hl=(typHLOG *)gdata;
-  if(hl->ql_running) return;
   gchar *tmp;
   gchar *cmdline;
   GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));
@@ -4286,7 +4110,6 @@ void ql_find_red(GtkWidget *w, gpointer gdata){
 
 void ql_find_blue(GtkWidget *w, gpointer gdata){
   typHLOG *hl=(typHLOG *)gdata;
-  if(hl->ql_running) return;
   gchar *tmp;
   gchar *cmdline;
   GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(hl->frame_tree));

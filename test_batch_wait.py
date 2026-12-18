@@ -17,6 +17,9 @@ repo=pathlib.Path(__file__).resolve().parent
 old='--reproduce-old' in sys.argv
 source=(subprocess.check_output(['git','show','c7336eb:hdsql.c'],cwd=repo)
         if old else (repo/'hdsql.c').read_bytes())
+if not old and b'send_iraf_and_wait' not in source:
+    print('SKIP: experimental IRAF controller was reverted; see README recovery note.')
+    sys.exit(0)
 def function(name):
     match=re.search(rb'(?m)^(?:static )?[\w *]+\b'+name.encode()+rb'\s*\([^;{}]*\)\s*\{',source)
     assert match,name
