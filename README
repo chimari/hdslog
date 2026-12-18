@@ -165,6 +165,39 @@ If parameter files or reduction products cannot be found, recheck the
 work, uparm, raw-data and calibration directories on both sides.
 
 
+### Multiple-frame Obj and Flat Processing
+
+Select the required rows and press the Red or Blue Obj/Flat button.
+The selection is fixed when processing starts. Frames are processed one at
+a time; an output file appearing on disk does not by itself mean that the
+IRAF task has finished. hdslog waits for a completion statement executed
+after each task before sending the next command. The installed HDS IRAF
+scripts do not need to be changed.
+
+Obj processing displays only the last selected spectrum after all reductions
+and count measurements have finished. It does not start splot between frames.
+Interactive extraction or scattered-light options still require interaction
+in the IRAF graphics window when enabled in the reduction parameters.
+
+An existing plot is closed before a new queue starts. If the message asks
+you to finish the previous plot, press q in its IRAF graphics window and
+check the terminal for any remaining prompts. Cancel stops the queue and
+does not send commands for the remaining frames. It does not terminate a
+task already running in IRAF; finish or interrupt that task in IRAF and
+return to its CL prompt before starting another run.
+
+Regression checks (GTK3 development packages, GCC, Python3 and a display
+are required; xvfb-run can provide a virtual display):
+
+    xvfb-run -a python3 test_batch_wait.py
+    xvfb-run -a python3 test_scan_threads.py
+    python3 test_iraf_completion.py
+
+The last check requires an installed irafcl and tests a separate CL process.
+The transport tests use a delayed fake IRAF backend and do not replace an
+end-to-end check with the workstation's HDS package and xgterm.
+
+
 ## Lock File
    /tmp/hdslog-yyyymmdd.lock
   will be created during directory scanning.

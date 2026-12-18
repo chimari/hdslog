@@ -532,6 +532,8 @@ struct _typHLOG{
   //  gint iraf_order_b;
   gchar *file_write;
   gchar *file_wait;
+  gboolean ql_running;
+  gboolean ql_cancelled;
 
   gint bin1_red[NUM_SET];
   gint bin1_blue[NUM_SET];
