@@ -164,6 +164,13 @@ registration in the login.cl used for that session and load it with "hds".
 If parameter files or reduction products cannot be found, recheck the
 work, uparm, raw-data and calibration directories on both sides.
 
+If xdotool prints BadWindow while a terminal is still open, window lookup
+may have raced with a dialog closing. hdslog synchronizes its own display
+updates and retries this search up to three times. A failed search is
+reported separately from a successful search with no matching terminal.
+Retry once the desktop windows have settled; persistent failures should
+include the console diagnostic and the output of "xdotool --version".
+
 
 ### Multiple-frame Obj and Flat Processing
 
@@ -191,6 +198,8 @@ are required; xvfb-run can provide a virtual display):
 
     xvfb-run -a python3 test_batch_wait.py
     xvfb-run -a python3 test_scan_threads.py
+    python3 test_window_search.py
+    xvfb-run -a python3 test_window_search.py --live
     python3 test_iraf_completion.py
 
 The last check requires an installed irafcl and tests a separate CL process.

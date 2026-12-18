@@ -1315,53 +1315,99 @@ gchar *get_indir(typHLOG *hl){
 }
 
 
-// Return Win Number (only 1 window)
-//        0  (No window)
-//        -1 (2 or more window)
+/* Positive: one matching visible window; zero: no match; negative: count.
+ * Search failures have their own sentinel and must never mean "no terminal".
+ */
+#define XDO_SEARCH_ERROR G_MININT
+
 gint get_xdowin(typHLOG *hl, gchar *win_name){
-  gchar *tmp;
-  FILE *fp;
-  gint ret=0, i=0;
-  int status;
-  gchar *buf=NULL;
-  
-  tmp=g_strdup_printf("xdotool search --onlyvisible --all --name \'%s\' > %s", win_name, hl->xdotmp);
-  status=system(tmp);
-  if(status != 0){
-    if(status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 1)
-      g_warning("xdotool search failed (status %d): %s", status, tmp);
-    g_free(tmp);
-    unlink(hl->xdotmp);
-    return 0;
-  }
-  g_free(tmp);
+  gchar *escaped=g_regex_escape_string(win_name, -1);
+  gchar *pattern=g_strdup_printf("^%s$", escaped);
+  gchar *args[]={"xdotool", "search", "--onlyvisible", "--all", "--name", pattern, NULL};
+  gint result=XDO_SEARCH_ERROR;
+  (void)hl;
+  g_free(escaped);
 
-  if((fp=fopen(hl->xdotmp, "r"))!=NULL){
-    while(!feof(fp)){
-      if((buf=fgets_new(fp))!=NULL){
-	ret=(gint)g_strtod(buf,NULL);
-	i++;
-	g_free(buf);
-      }
+  for(guint attempt=0; attempt<3; attempt++){
+    gchar *output=NULL, *errors=NULL;
+    GError *error=NULL;
+    gint status=0;
+    gboolean spawned, bad_window;
+    GdkDisplay *display=gdk_display_get_default();
+
+    /* Finish our pending dialog destruction before xdotool walks the tree. */
+    if(display) gdk_display_sync(display);
+    spawned=g_spawn_sync(NULL, args, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                         &output, &errors, &status, &error);
+    bad_window=errors && strstr(errors, "BadWindow");
+    if(bad_window){
+      /* Older xdotool can abort on an unrelated window disappearing. Never
+       * trust its partial output: that could hide a second matching window.
+       */
+      g_free(output);
+      g_free(errors);
+      g_clear_error(&error);
+      if(attempt<2){ g_usleep(20000); continue; }
+      g_printerr("IRAF window search failed after 3 attempts (BadWindow).\n");
+      break;
     }
-    fclose(fp);
+    if(!spawned || !WIFEXITED(status) || WEXITSTATUS(status)>1 ||
+       (errors && *g_strstrip(errors))){
+      g_printerr("IRAF window search failed: %s\n",
+                 error ? error->message : errors && *errors ? errors : "xdotool failed");
+    }
+    else if(WEXITSTATUS(status)==1){
+      /* Exit 1 with no diagnostic and no output is xdotool's no-match case. */
+      if(!output || !*g_strstrip(output)) result=0;
+      else g_printerr("IRAF window search returned partial output with failure.\n");
+    }
+    else{
+      gchar **lines=g_strsplit(output ? output : "", "\n", -1);
+      gint count=0, id=0;
+      gboolean valid=TRUE;
+      for(guint n=0; lines[n]; n++){
+        gchar *line=g_strstrip(lines[n]), *end=NULL;
+        guint64 value;
+        if(!*line) continue;
+        value=g_ascii_strtoull(line, &end, 10);
+        if(*line<'0' || *line>'9' || !end || *end || value==0 || value>G_MAXINT){
+          valid=FALSE;
+          break;
+        }
+        id=(gint)value;
+        count++;
+      }
+      if(valid) result=count==1 ? id : -count;
+      else g_printerr("IRAF window search returned an invalid window ID.\n");
+      g_strfreev(lines);
+    }
+    g_free(output);
+    g_free(errors);
+    g_clear_error(&error);
+    break;
   }
-  else{
-    return(ret);
-  }
-  unlink(hl->xdotmp);
-
-  if(i==1){
-    return(ret);
-  }
-  else{
-    return(-i);
-  }
+  g_free(pattern);
+  return result;
 }
 
 
 void xdo_error(typHLOG *hl, gint winid){
   gchar *tmp;
+
+  if(winid==XDO_SEARCH_ERROR){
+    popup_message(hl->w_top,
+#ifdef USE_GTK3
+                  "dialog-warning",
+#else
+                  GTK_STOCK_DIALOG_WARNING,
+#endif
+                  -1,
+                  "Could not search for the IRAF window.",
+                  "The terminal may still be open. Check the console for the xdotool error,",
+                  "then retry after other windows have finished opening or closing.",
+                  NULL);
+    return;
+  }
 
   if (winid==0){
     popup_message(hl->w_top, 
@@ -1484,6 +1530,10 @@ gint iraf_quit_tk(typHLOG *hl){
   gchar *tmp;
 
   tkid=get_xdowin(hl, "irafterm");
+  if(tkid==XDO_SEARCH_ERROR){
+    xdo_error(hl, tkid);
+    return tkid;
+  }
   if(tkid>0){
     tmp=g_strdup_printf("xdotool key --window %d q", tkid);
     gboolean ok=send_xdo(hl, tmp);
