@@ -1393,14 +1393,25 @@ gint iraf_quit_tk(typHLOG *hl){
 
   tkid=get_xdowin(hl, "irafterm");
   if(tkid>0){
-    tmp=g_strdup_printf("xdotool key --window %d q", tkid);
-    if(!send_xdo(hl, tmp)) return(0);
-    g_free(tmp);
-
-    tmp=g_strdup_printf("xdotool key --window %d Return", tkid);
-    if(!send_xdo(hl, tmp)) return(0);
-    g_free(tmp);
-
+    /* A visible graphics window may remain after its task has finished.
+     * Its existence does not mean that it is reading graphics keys.  Never
+     * send q/Return here: they can reach the CL or a different task instead.
+     * A negative result makes every caller stop before sending commands.
+     */
+    if(!popup_dialog(hl->w_top,
+#ifdef USE_GTK3
+		     "dialog-warning",
+#else
+		     GTK_STOCK_DIALOG_WARNING,
+#endif
+		     "An IRAF graphics window is open.",
+		     "If a task is still waiting for graphics input, finish it manually",
+		     "in that graphics window (for example, q to leave splot).",
+		     "Wait for the IRAF command prompt before continuing.",
+		     "Is IRAF now ready at its command prompt?",
+		     NULL)){
+      return(-1);
+    }
     return(1);
   }
   else if(tkid==0){
@@ -2491,7 +2502,7 @@ void make_flat(typHLOG *hl){
 	    if(access(hl->file_wait, F_OK)==0){
 	      unlink(hl->file_wait);
 	    }
-	    tmp=g_strdup_printf("xdotool type --window %d \'apnormalize %s %s find- edit+ resize+ recenter- trace- refer=%s order=15 niterate=5\'", 
+	    tmp=g_strdup_printf("xdotool type --window %d \'echelle.apnormalize %s %s find- edit+ resize+ recenter- trace- refer=%s order=15 niterate=5\'",
 				winid, 
 				scfile,
 				nmfile,

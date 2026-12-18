@@ -175,6 +175,17 @@ behavior are restored together. No completion statements are appended to IRAF
 commands. The experimental batch/window-search test runners are inactive on
 this recovery version; they do not certify operation on an observing system.
 
+The subsequent input-safety fix disables automatic q/Return sending. A visible
+irafterm window does not prove that IRAF is waiting for graphics input. When
+one is found, hdslog asks you to finish any active graphics task manually and
+confirm that IRAF is at its command prompt. Choose No (the default), or close
+the dialog, to cancel the pending operation without sending commands. Choose
+Yes only when IRAF is ready. A graphics window left open after a completed
+task also triggers this confirmation. Flat normalization explicitly calls
+echelle.apnormalize; its other arguments and saved parameters are unchanged.
+Run test_iraf_input_guard.py on an X display (or under xvfb-run) to check the
+dialog responses and ensure that the guard sends no automatic keys.
+
 If previous input has left IRAF in another package, return to its CL prompt
 and reload the HDS package used by your installation before resuming reduction.
 Confirm that the IRAF working directory matches Work directory in hdslog.
